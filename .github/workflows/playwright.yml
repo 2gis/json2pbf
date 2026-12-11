@@ -17,6 +17,11 @@ jobs:
       run: npm ci
     - name: Build library and typings
       run: npm run build
+    - name: Verify dist artifacts
+      run: |
+        ! grep -El "from ['\"]pbf['\"]|require\(['\"]pbf['\"]\)" dist/lib.js dist/lib.mjs dist/json2pbf.d.ts
+        node -e "const { unpackJson } = require('./dist/lib.js'); const fs = require('fs'); if (unpackJson(fs.readFileSync('./tests/snaps/1-row.blob')).length !== 4) process.exit(1);"
+        node --input-type=module -e "import { unpackJson } from './dist/lib.mjs'; import fs from 'fs'; if (unpackJson(fs.readFileSync('./tests/snaps/1-row.blob')).length !== 4) process.exit(1);"
     - name: Install Playwright Browsers
       run: npx playwright install --with-deps
     - name: Run Playwright tests
