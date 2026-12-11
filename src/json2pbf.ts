@@ -1,4 +1,4 @@
-import Pbf from 'pbf';
+import { PbfReader, PbfWriter } from 'pbf';
 
 export const VERSION = 1;
 
@@ -23,15 +23,25 @@ export enum UnpackMethod {
     Row = 3,
 }
 
+export interface PbfWriterLike {
+    buf: Uint8Array;
+    pos: number;
+    writeFixed32(val: number): void;
+    writeVarint(val: number): void;
+    writeBoolean(val: boolean): void;
+    writeDouble(val: number): void;
+    writeString(str: string): void;
+}
+
 interface PackCtx {
-    pbf: typeof Pbf;
+    pbf: PbfWriterLike;
     stringMap: { [str: string]: number };
     strings: string[];
 }
 
 interface UnpackCtx {
     keys: string[];
-    pbf: typeof Pbf;
+    pbf: PbfReader;
 }
 
 function indexateString(ctx: PackCtx, key: string) {
@@ -44,12 +54,12 @@ function indexateString(ctx: PackCtx, key: string) {
     return i;
 }
 
-function writeTag(pbf: typeof Pbf, key: number, type: JsonType) {
+function writeTag(pbf: PbfWriterLike, key: number, type: JsonType) {
     pbf.writeVarint((key << 3) | type);
 }
 
 const encoders: Record<JsonType, (ctx: PackCtx, value: any) => void> = {
-    [JsonType.Boolean]: ({ pbf }: PackCtx, value: any) => { pbf.writeBoolean(value) },
+    [JsonType.Boolean]: ({ pbf }: PackCtx, value: any) => { pbf.writeBoolean(Boolean(value)) },
     [JsonType.Number]: ({ pbf }: PackCtx, value: any) => { pbf.writeDouble(value) },
     [JsonType.String]: ({ pbf }: PackCtx, value: any) => { pbf.writeString(value) },
     [JsonType.Object]: (ctx: PackCtx, value: any) => {
@@ -140,7 +150,7 @@ function fromPbf(ctx: UnpackCtx, type: JsonType) {
         return decoder(ctx);
     }
 }
-function writeColumns(columns: Record<string, JsonType>, pbf: typeof Pbf) {
+function writeColumns(columns: Record<string, JsonType>, pbf: PbfWriterLike) {
     const length = Object.keys(columns).length;
     pbf.writeVarint(length);
     for (const k in columns) {
@@ -149,7 +159,7 @@ function writeColumns(columns: Record<string, JsonType>, pbf: typeof Pbf) {
     }    
 }
 
-function readColumns(pbf: typeof Pbf) {
+function readColumns(pbf: PbfReader) {
     const length = pbf.readVarint();
     const columns: Array<{ key: string, type: JsonType }> = [];
     for (let i = 0; i < length; i++) {
@@ -161,13 +171,13 @@ function readColumns(pbf: typeof Pbf) {
 }
 
 export interface PackOptions {
-    pbf?: typeof Pbf,
+    pbf?: PbfWriterLike,
     method?: PackMethod,
     columns?: Record<string, JsonType>
 }
 
 export function packJson(val: any, options?: PackOptions): ArrayBuffer {
-    const pbf = options?.pbf ?? new Pbf();
+    const pbf = options?.pbf ?? new PbfWriter();
     const method = options?.method ?? PackMethod.Generic;
     const columns = options?.columns;
     
@@ -235,18 +245,18 @@ export function packJson(val: any, options?: PackOptions): ArrayBuffer {
         default:
             throw new Error(`Method ${method} is not supported`);        
     }    
-    return pbf.buf.slice(0, pbf.pos).buffer;
+    return new Uint8Array(pbf.buf.subarray(0, pbf.pos)).buffer;
 }
 
 export interface UnpackOptions {
     method?: UnpackMethod,
 }
 
-export function unpackJson(arr: ArrayBuffer, options?: UnpackOptions) {
+export function unpackJson(arr: ArrayBuffer | Uint8Array, options?: UnpackOptions) {
     if (!arr || !arr.byteLength || arr.byteLength < 4) {
         throw new Error('Bad array or insufficient array length.')
     }
-    const pbf = new Pbf(arr);
+    const pbf = new PbfReader(arr);
 
     const header = pbf.readFixed32();
     const version = (header >> 24) & 0xff;
