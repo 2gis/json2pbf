@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { codecs } from '../demo/config';
-import { JsonType, packJson, PackMethod, PackOptions, unpackJson } from 'src/json2pbf';
+import { JsonType, packJson, PackMethod, PackOptions, unpackJson, UnpackMethod } from 'src/json2pbf';
+import { PbfWriter } from 'pbf';
 import { readFileSync } from 'fs';
 
 type Configuration = { arraySize: number, iterations: number };  
@@ -107,7 +108,118 @@ test.describe('basic cases', () => {
 
         const blob = readFileSync(caseSnap);
         expect(unpackJson(blob)).toStrictEqual(caseData);
+        expect(new Uint8Array(packJson(caseData))).toStrictEqual(new Uint8Array(blob));
       });    
     }
   }
+
+  test('boolean coercion in Row and Columnar modes matches canonical booleans', () => {
+    const rawValues: any[] = ['false', 2, {}, '', 0, null, undefined, true, false];
+    const expectedBools = [true, true, true, false, false, false, false, true, false];
+    const columns = { flag: JsonType.Boolean };
+    const cases = [
+      {
+        method: PackMethod.Row,
+        input: rawValues.map((flag) => ({ flag })),
+        canonical: expectedBools.map((flag) => ({ flag })),
+      },
+      { method: PackMethod.Columnar, input: { flag: rawValues }, canonical: { flag: expectedBools } },
+    ];
+
+    for (const { method, input, canonical } of cases) {
+      const packed = packJson(input, { method, columns });
+      expect(new Uint8Array(packed)).toStrictEqual(new Uint8Array(packJson(canonical, { method, columns })));
+      expect(unpackJson(packed)).toStrictEqual(canonical);
+    }
+  });
+
+  test('Row and Columnar wire compatibility with v1.1.4 snapshots', () => {
+    const rowData = [
+      { id: '70030076118167598', score: 1.5, show: true },
+      { id: '70030076118167599', score: -0, show: false },
+      { id: 'Горьковская-42', score: Infinity, show: true },
+      { id: 'Ветеранов-0', score: -Infinity, show: false },
+    ];
+    const colData = {
+      id: rowData.map((row) => row.id),
+      score: rowData.map((row) => row.score),
+      show: rowData.map((row) => row.show),
+    };
+    const columns = { id: JsonType.String, score: JsonType.Number, show: JsonType.Boolean };
+    const cases = [
+      { snap: './tests/snaps/1-row.blob', data: rowData, method: PackMethod.Row },
+      { snap: './tests/snaps/1-columnar.blob', data: colData, method: PackMethod.Columnar },
+    ];
+
+    // toStrictEqual compares numbers with Object.is, so -0 and NaN are checked exactly
+    for (const { snap, data, method } of cases) {
+      const blob = readFileSync(snap);
+      expect(unpackJson(blob)).toStrictEqual(data);
+      expect(new Uint8Array(packJson(data, { method, columns }))).toStrictEqual(new Uint8Array(blob));
+    }
+    expect(unpackJson(readFileSync('./tests/snaps/1-row.blob'), { method: UnpackMethod.Columnar })).toStrictEqual(colData);
+  });
+
+  test('NaN round-trip and v1.1.4 NaN payload decoding', () => {
+    const data = [{ id: 'x', v: NaN }];
+    const packed = packJson(data, {
+      method: PackMethod.Row,
+      columns: { id: JsonType.String, v: JsonType.Number },
+    });
+    // Exact bytes produced by @2gis/json2pbf@1.1.4 (ieee754 NaN payload) for the same data
+    const legacyNanBytes = new Uint8Array([
+      0, 0, 3, 1, 1, 0, 0, 0, 2, 2, 105, 100, 3, 1, 118, 2, 1, 120, 1, 0, 0, 0, 0, 0, 240, 127,
+    ]);
+
+    expect(unpackJson(packed)).toStrictEqual(data);
+    expect(unpackJson(legacyNanBytes)).toStrictEqual(data);
+  });
+
+  test('unpackJson decodes non-zero byteOffset Uint8Array subarrays', () => {
+    const cases: Array<{ data: any; opts?: PackOptions }> = [
+      { data: { foo: ['bar', 'Горьковская'], n: 3.14 } },
+      {
+        data: [{ id: '70030076118167598', v: 12.5 }],
+        opts: { method: PackMethod.Row, columns: { id: JsonType.String, v: JsonType.Number } },
+      },
+      {
+        data: { id: ['a', 'b'], v: [1, 2] },
+        opts: { method: PackMethod.Columnar, columns: { id: JsonType.String, v: JsonType.Number } },
+      },
+    ];
+
+    for (const { data, opts } of cases) {
+      const packed = new Uint8Array(packJson(data, opts));
+      const offset = 13;
+      const padded = new Uint8Array(offset + packed.byteLength + 7);
+      padded.fill(0xaa);
+      padded.set(packed, offset);
+      const view = padded.subarray(offset, offset + packed.byteLength);
+      expect(view.byteOffset).toBe(offset);
+      expect(unpackJson(view)).toStrictEqual(data);
+    }
+  });
+
+  test('packJson with injected Buffer-backed PbfWriter returns exact-length ArrayBuffer', () => {
+    const writer = new PbfWriter(Buffer.allocUnsafe(1024));
+    const data = { foo: 'bar', nums: [1, 2, 3] };
+    const packed = packJson(data, { pbf: writer });
+    expect(packed.byteLength).toBe(writer.pos);
+    expect(new Uint8Array(packed)).toStrictEqual(new Uint8Array(packJson(data)));
+    expect(unpackJson(packed)).toStrictEqual(data);
+  });
+
+  test('long strings (>=128 B), supplementary Unicode (U+20000), and multi-byte varint keys', () => {
+    const data: Record<string, string> = {
+      longAscii: 'a'.repeat(200),
+      extB: '𠀀',
+    };
+    for (let i = 0; i < 20; i++) {
+      data[`key_${i}`] = `val_${i}`;
+    }
+    const packed = packJson(data);
+    // Verify U+20000 is encoded as valid 4-byte UTF-8 (f0 a0 80 80), not corrupted as in pbf@3
+    expect(Buffer.from(packed).includes(Buffer.from([0xf0, 0xa0, 0x80, 0x80]))).toBe(true);
+    expect(unpackJson(packed)).toStrictEqual(data);
+  });
 });
