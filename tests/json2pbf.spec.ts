@@ -209,6 +209,19 @@ test.describe('basic cases', () => {
     expect(unpackJson(packed)).toStrictEqual(data);
   });
 
+  test('dist artifacts bundle pbf and decode a v1.1.4 snapshot', () => {
+    for (const file of ['dist/lib.js', 'dist/lib.mjs', 'dist/json2pbf.d.ts']) {
+      expect(readFileSync(file, 'utf8')).not.toMatch(/from ['"]pbf['"]|require\(['"]pbf['"]\)/);
+    }
+
+    const blob = readFileSync('./tests/snaps/1-row.blob');
+    const expected = unpackJson(blob);
+    for (const file of ['lib.js', 'lib.mjs']) {
+      const dist = require(`../dist/${file}`);
+      expect(dist.unpackJson(blob)).toStrictEqual(expected);
+    }
+  });
+
   test('long strings (>=128 B), supplementary Unicode (U+20000), and multi-byte varint keys', () => {
     const data: Record<string, string> = {
       longAscii: 'a'.repeat(200),
