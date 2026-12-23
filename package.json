@@ -1,6 +1,6 @@
 {
   "name": "@2gis/json2pbf",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Simple JSON <-> protobuf codec",
   "module": "./dist/lib.mjs",
   "main": "./dist/lib.js",
