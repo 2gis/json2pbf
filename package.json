@@ -5,6 +5,9 @@
   "module": "./dist/lib.mjs",
   "main": "./dist/lib.js",
   "types": "./dist/json2pbf.d.ts",
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "start": "vite demo",
     "lib": "vite build -c lib.config.js",
